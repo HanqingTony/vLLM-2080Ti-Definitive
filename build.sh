@@ -1482,6 +1482,35 @@ for src, dst in ((patch_py, legacy_py), (patch_cu, legacy_cu)):
 PY
 }
 
+# 修复 torch 2.11.0+cu128 头文件与 nvcc 宿主编译兼容（Debian 13 GCC13/14 环境必现）
+# 问题: ATen/core/List_inl.h:202 的 typename decltype(...)::type 在 nvcc 宿主管线报错（纯 g++ 正常）
+# 修复: 等价替换为 std::ptrdiff_t（vector::iterator::difference_type == ptrdiff_t）；幂等
+apply_torch_list_inl_patch() {
+  local header torch_inc
+  torch_inc="$ROOT/.venv/lib/python3.11/site-packages/torch/include"
+  header="$torch_inc/ATen/core/List_inl.h"
+  if [[ ! -f "$header" ]]; then
+    echo "  [SKIP] torch 头文件不存在: $header"
+    return 0
+  fi
+  if grep -q "static_cast<std::ptrdiff_t>(pos)" "$header"; then
+    echo "  [INFO] List_inl.h 已修复，跳过"
+    return 0
+  fi
+  echo "  [PATCH] List_inl.h nvcc 兼容修复（std::ptrdiff_t 等价替换）..."
+  cp "$header" "$header.bak"
+  python3 - "$header" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "return {impl_->list.begin() + static_cast<typename decltype(impl_->list)::difference_type>(pos)};"
+new = "return {impl_->list.begin() + static_cast<std::ptrdiff_t>(pos)};"
+assert old in s, "List_inl.h 内容与预期不符（torch 版本可能变化）"
+open(p, "w").write(s.replace(old, new))
+PY
+  echo "  [OK] List_inl.h 已修复（备份 .bak）"
+}
+
 build_flashqla_legacy_extension() {
   env \
     CUDA_HOME="$CUDA_HOME" \
@@ -1538,6 +1567,7 @@ validate_runtime_components() {
 run_with_progress "Fetch FlashQLA SM70/SM75 backend" fetch_flashqla_with_fallback
 run_with_progress "Patch FlashQLA SM75 legacy imports" patch_flashqla_sm75_imports
 run_uv_pip_with_mirror_fallback "Install FlashQLA SM70/SM75 backend" install --python .venv/bin/python --no-deps -e "$FLASHQLA_DIR"
+run_with_progress "Patch torch List_inl.h for nvcc host compile" apply_torch_list_inl_patch
 run_with_progress "Build FlashQLA legacy GDN extension" build_flashqla_legacy_extension
 run_with_progress "Fetch CUTLASS source" fetch_cutlass_with_fallback
 run_with_progress "Fetch Triton kernels source" fetch_triton_with_fallback

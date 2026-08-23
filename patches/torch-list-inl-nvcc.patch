@@ -1,0 +1,18 @@
+Fix torch 2.11.0+cu128 List_inl.h incompatibility with nvcc host compilation
+
+torch 2.11.0+cu128's ATen/core/List_inl.h:202 uses
+  static_cast<typename decltype(impl_->list)::difference_type>(pos)
+which the nvcc host-compilation pipeline rejects on GCC 13/14 (Debian 13)
+with "need 'typename' before 'decltype(...)'" even though plain g++ accepts
+the same header. Equivalent replacement using std::ptrdiff_t
+(std::vector<T>::iterator::difference_type == std::ptrdiff_t).
+
+Applies to: .venv/lib/python3.11/site-packages/torch/include/ATen/core/List_inl.h
+
+--- a/ATen/core/List_inl.h
++++ b/ATen/core/List_inl.h
+@@ -202,7 +202,7 @@ typename List<T>::internal_reference_type List<T>::operator[](size_type pos) {
+   static_cast<void>(impl_->list.at(pos)); // Throw the exception if it is out of range.
+-  return {impl_->list.begin() + static_cast<typename decltype(impl_->list)::difference_type>(pos)};
++  return {impl_->list.begin() + static_cast<std::ptrdiff_t>(pos)};
+ }
